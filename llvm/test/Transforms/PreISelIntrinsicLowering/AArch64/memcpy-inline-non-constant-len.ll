@@ -23,29 +23,23 @@ define void @memcpy_x(ptr %dst, ptr %src, i64 %x) nounwind {
 ; CHECK:       [[MEM_PH]]:
 ; CHECK-NEXT:    [[TMP1:%.*]] = call i64 @llvm.vscale.i64()
 ; CHECK-NEXT:    [[TMP2:%.*]] = mul nuw i64 [[TMP1]], 16
-; CHECK-NEXT:    [[TMP3:%.*]] = sub i64 [[X]], [[TMP2]]
-; CHECK-NEXT:    [[TMP4:%.*]] = getelementptr i8, ptr [[DST]], i64 [[TMP3]]
 ; CHECK-NEXT:    [[TMP5:%.*]] = icmp ugt i64 [[X]], [[TMP2]]
 ; CHECK-NEXT:    br i1 [[TMP5]], label %[[MEM_EXPLOOP:.*]], label %[[MEM_EPILOG:.*]]
 ; CHECK:       [[MEM_EXPLOOP]]:
 ; CHECK-NEXT:    [[TMP6:%.*]] = phi ptr [ [[DST]], %[[MEM_PH]] ], [ [[TMP11:%.*]], %[[MEM_EXPLOOP]] ]
 ; CHECK-NEXT:    [[TMP7:%.*]] = phi ptr [ [[SRC]], %[[MEM_PH]] ], [ [[TMP10:%.*]], %[[MEM_EXPLOOP]] ]
+; CHECK-NEXT:    [[TMP8:%.*]] = phi i64 [ [[X]], %[[MEM_PH]] ], [ [[TMP12:%.*]], %[[MEM_EXPLOOP]] ]
 ; CHECK-NEXT:    [[TMP9:%.*]] = load <vscale x 16 x i8>, ptr [[TMP7]], align 1
 ; CHECK-NEXT:    store <vscale x 16 x i8> [[TMP9]], ptr [[TMP6]], align 1
 ; CHECK-NEXT:    [[TMP10]] = getelementptr i8, ptr [[TMP7]], i64 [[TMP2]]
 ; CHECK-NEXT:    [[TMP11]] = getelementptr i8, ptr [[TMP6]], i64 [[TMP2]]
-; CHECK-NEXT:    [[TMP13:%.*]] = icmp ult ptr [[TMP11]], [[TMP4]]
-; CHECK-NEXT:    br i1 [[TMP13]], label %[[MEM_EXPLOOP]], label %[[MEM_LOOPEXIT:.*]]
-; CHECK:       [[MEM_LOOPEXIT]]:
-; CHECK-NEXT:    [[TMP12:%.*]] = add i64 [[TMP2]], -1
-; CHECK-NEXT:    [[TMP26:%.*]] = and i64 [[X]], [[TMP12]]
-; CHECK-NEXT:    [[TMP30:%.*]] = icmp eq i64 [[TMP26]], 0
-; CHECK-NEXT:    [[TMP28:%.*]] = select i1 [[TMP30]], i64 [[TMP2]], i64 [[TMP26]]
-; CHECK-NEXT:    br label %[[MEM_EPILOG]]
+; CHECK-NEXT:    [[TMP12]] = sub nuw i64 [[TMP8]], [[TMP2]]
+; CHECK-NEXT:    [[TMP13:%.*]] = icmp ugt i64 [[TMP12]], [[TMP2]]
+; CHECK-NEXT:    br i1 [[TMP13]], label %[[MEM_EXPLOOP]], label %[[MEM_EPILOG]]
 ; CHECK:       [[MEM_EPILOG]]:
-; CHECK-NEXT:    [[TMP15:%.*]] = phi ptr [ [[DST]], %[[MEM_PH]] ], [ [[TMP11]], %[[MEM_LOOPEXIT]] ]
-; CHECK-NEXT:    [[TMP18:%.*]] = phi ptr [ [[SRC]], %[[MEM_PH]] ], [ [[TMP10]], %[[MEM_LOOPEXIT]] ]
-; CHECK-NEXT:    [[TMP16:%.*]] = phi i64 [ [[X]], %[[MEM_PH]] ], [ [[TMP28]], %[[MEM_LOOPEXIT]] ]
+; CHECK-NEXT:    [[TMP15:%.*]] = phi ptr [ [[DST]], %[[MEM_PH]] ], [ [[TMP11]], %[[MEM_EXPLOOP]] ]
+; CHECK-NEXT:    [[TMP18:%.*]] = phi ptr [ [[SRC]], %[[MEM_PH]] ], [ [[TMP10]], %[[MEM_EXPLOOP]] ]
+; CHECK-NEXT:    [[TMP16:%.*]] = phi i64 [ [[X]], %[[MEM_PH]] ], [ [[TMP12]], %[[MEM_EXPLOOP]] ]
 ; CHECK-NEXT:    [[TMP17:%.*]] = call <vscale x 16 x i1> @llvm.get.active.lane.mask.nxv16i1.i64(i64 0, i64 [[TMP16]])
 ; CHECK-NEXT:    [[TMP20:%.*]] = call <vscale x 16 x i8> @llvm.masked.load.nxv16i8.p0(ptr align 1 [[TMP18]], <vscale x 16 x i1> [[TMP17]], <vscale x 16 x i8> poison)
 ; CHECK-NEXT:    call void @llvm.masked.store.nxv16i8.p0(<vscale x 16 x i8> [[TMP20]], ptr align 1 [[TMP15]], <vscale x 16 x i1> [[TMP17]])

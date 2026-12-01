@@ -19,6 +19,7 @@
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/LoopUtils.h"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -520,11 +521,8 @@ void llvm::createMemCpyLoopUnknownSize(
   Function *ParentFunc = PreLoopBB->getParent();
   // Masked memory intrinsics cannot represent volatile or atomic accesses.
   // noimplicitfloat also prohibits introducing integer vector operations.
-  // Keep wider lengths on the generic path rather than narrowing them to the
-  // scalable loop's 64-bit index type.
   if (!AtomicElementSize && !SrcIsVolatile && !DstIsVolatile &&
       !ParentFunc->hasFnAttribute(Attribute::NoImplicitFloat) &&
-      CopyLen->getType()->getIntegerBitWidth() <= 64 &&
       TTI.supportsScalableVectors()) {
     createMemCpyAsScalableLoop(InsertBefore, SrcAddr, DstAddr, CopyLen,
                                SrcAlign, DstAlign, SrcIsVolatile, DstIsVolatile,
@@ -635,10 +633,8 @@ void llvm::createMemCpyAsScalableLoop(Instruction *InsertBefore, Value *SrcAddr,
   BasicBlock *ParentBlock = InsertBefore->getParent();
   BasicBlock *PHBlock = ParentBlock->splitBasicBlock(InsertBefore, "mem.ph");
   BasicBlock *LoopBlock = PHBlock->splitBasicBlock(InsertBefore, "mem.exploop");
-  BasicBlock *LoopExit =
-      LoopBlock->splitBasicBlock(InsertBefore, "mem.loopExit");
   BasicBlock *LoopEpilog =
-      LoopExit->splitBasicBlock(InsertBefore, "mem.epilog");
+      LoopBlock->splitBasicBlock(InsertBefore, "mem.epilog");
   BasicBlock *ResumeBlock =
       LoopEpilog->splitBasicBlock(InsertBefore, "mem.resume");
 
@@ -649,14 +645,12 @@ void llvm::createMemCpyAsScalableLoop(Instruction *InsertBefore, Value *SrcAddr,
   LLVMContext &Ctx = InsertBefore->getContext();
   MDBuilder MDB(Ctx);
 
-  // Always use a 64bit iteration counter
-  Type *IdxTy = Builder.getInt64Ty();
-
-  // Possibly zero-extend the length
-  Value *Length = CopyLen;
-  if (!Length->getType()->isIntegerTy(64)) {
-    Length = Builder.CreateZExt(Length, IdxTy);
-  }
+  // Count remaining bytes in a type that can hold both the length and the
+  // runtime vector stride.
+  IntegerType *StrideTy = Builder.getInt64Ty();
+  unsigned CountBits = std::max(64u, CopyLen->getType()->getIntegerBitWidth());
+  IntegerType *CountTy = Builder.getIntNTy(CountBits);
+  Value *Length = Builder.CreateZExt(CopyLen, CountTy);
 
   Builder.SetInsertPoint(PHBlock->getTerminator());
   VectorType *VecTy = VectorType::get(Builder.getInt8Ty(), 16, true);
@@ -669,16 +663,13 @@ void llvm::createMemCpyAsScalableLoop(Instruction *InsertBefore, Value *SrcAddr,
   Type *SrcTy = SrcAddr->getType()->getScalarType();
   Type *DestTy = DstAddr->getType()->getScalarType();
 
-  Value *VScale = Builder.CreateVScale(IdxTy);
+  Value *VScale = Builder.CreateVScale(StrideTy);
   Value *ScaledNumElts = Builder.CreateNUWMul(
       VScale,
-      ConstantInt::get(IdxTy, VecTy->getElementCount().getKnownMinValue()));
+      ConstantInt::get(StrideTy, VecTy->getElementCount().getKnownMinValue()));
 
-  Value *SafeLengthToCopy = Builder.CreateSub(Length, ScaledNumElts);
-  Value *Dest_End =
-      Builder.CreateGEP(Builder.getInt8Ty(), DstAddr, SafeLengthToCopy);
-
-  Value *LoopGuard = Builder.CreateICmpUGT(Length, ScaledNumElts);
+  Value *Stride = Builder.CreateZExt(ScaledNumElts, CountTy);
+  Value *LoopGuard = Builder.CreateICmpUGT(Length, Stride);
   Builder.CreateCondBr(LoopGuard, LoopBlock, LoopEpilog);
   PHBlock->getTerminator()->eraseFromParent();
 
@@ -697,6 +688,7 @@ void llvm::createMemCpyAsScalableLoop(Instruction *InsertBefore, Value *SrcAddr,
   Builder.SetInsertPoint(LoopBlock->getTerminator());
   PHINode *Dest = CreatePHINode(DestTy, 2, PHBlock, DstAddr);
   PHINode *Src = CreatePHINode(SrcTy, 2, PHBlock, SrcAddr);
+  PHINode *Remaining = CreatePHINode(CountTy, 2, PHBlock, Length);
 
   // Creating Load/Store for "mem.exploop"
   LoadInst *Load =
@@ -718,37 +710,31 @@ void llvm::createMemCpyAsScalableLoop(Instruction *InsertBefore, Value *SrcAddr,
   Src->addIncoming(Src_Next, LoopBlock);
   Dest->addIncoming(Dest_Next, LoopBlock);
 
-  Value *ExitCondition = Builder.CreateICmpULT(Dest_Next, Dest_End);
-  Builder.CreateCondBr(ExitCondition, LoopBlock, LoopExit);
+  Value *NextRemaining = Builder.CreateNUWSub(Remaining, Stride);
+  Remaining->addIncoming(NextRemaining, LoopBlock);
+  Builder.CreateCondBr(Builder.CreateICmpUGT(NextRemaining, Stride), LoopBlock,
+                       LoopEpilog);
   LoopBlock->getTerminator()->eraseFromParent();
-
-  Builder.SetInsertPoint(LoopExit->getTerminator());
-  Value *Zero = ConstantInt::get(IdxTy, 0, false);
-  Value *MinusOne = ConstantInt::get(IdxTy, -1, false);
-  Value *ScaleMask = Builder.CreateAdd(ScaledNumElts, MinusOne);
-  Value *MaskedLength = Builder.CreateAnd(Length, ScaleMask);
-  Value *LengthCond = Builder.CreateICmpEQ(MaskedLength, Zero);
-  Value *PendingLength =
-      Builder.CreateSelect(LengthCond, ScaledNumElts, MaskedLength);
 
   // Creating PHI nodes for "mem.epilog"
   Builder.SetInsertPoint(LoopEpilog->getTerminator());
   PHINode *DestEpi =
-      CreatePHINode(DestTy, 2, PHBlock, DstAddr, LoopExit, Dest_Next);
+      CreatePHINode(DestTy, 2, PHBlock, DstAddr, LoopBlock, Dest_Next);
   PHINode *SrcEpi =
-      CreatePHINode(SrcTy, 2, PHBlock, SrcAddr, LoopExit, Src_Next);
-  PHINode *PendingLength_Epi =
-      CreatePHINode(IdxTy, 2, PHBlock, Length, LoopExit, PendingLength);
+      CreatePHINode(SrcTy, 2, PHBlock, SrcAddr, LoopBlock, Src_Next);
+  PHINode *TailLength =
+      CreatePHINode(CountTy, 2, PHBlock, Length, LoopBlock, NextRemaining);
+  // Both incoming edges guarantee that at most one vector remains.
+  Value *ActiveLanes = Builder.CreateTrunc(TailLength, StrideTy);
 
   // Creating Masked Load/Store for "mem.epilog"
   Type *BoolVecTy =
       VectorType::get(Builder.getInt1Ty(), VecTy->getElementCount());
   Function *ActiveMaskFunc = Intrinsic::getOrInsertDeclaration(
-      M, Intrinsic::get_active_lane_mask,
-      {BoolVecTy, PendingLength_Epi->getType()});
+      M, Intrinsic::get_active_lane_mask, {BoolVecTy, StrideTy});
 
   CallInst *Mask =
-      Builder.CreateCall(ActiveMaskFunc, {Zero, PendingLength_Epi});
+      Builder.CreateCall(ActiveMaskFunc, {Builder.getInt64(0), ActiveLanes});
   CallInst *MaskedLoad =
       Builder.CreateMaskedLoad(VecTy, SrcEpi, PartSrcAlign, Mask);
   CallInst *MaskedStore =
