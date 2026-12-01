@@ -653,6 +653,12 @@ void llvm::createMemCpyAsScalableLoop(Instruction *InsertBefore, Value *SrcAddr,
 
   Builder.SetInsertPoint(PHBlock->getTerminator());
   VectorType *VecTy = VectorType::get(Builder.getInt8Ty(), 16, true);
+  // Each iteration advances by a multiple of the minimum vector size, which
+  // may be smaller than the alignment of the original pointers.
+  uint64_t MinStride =
+      M->getDataLayout().getTypeStoreSize(VecTy).getKnownMinValue();
+  Align PartSrcAlign = commonAlignment(SrcAlign, MinStride);
+  Align PartDstAlign = commonAlignment(DstAlign, MinStride);
   Type *SrcTy = SrcAddr->getType()->getScalarType();
   Type *DestTy = DstAddr->getType()->getScalarType();
 
@@ -687,9 +693,9 @@ void llvm::createMemCpyAsScalableLoop(Instruction *InsertBefore, Value *SrcAddr,
 
   // Creating Load/Store for "mem.exploop"
   LoadInst *Load =
-      Builder.CreateAlignedLoad(VecTy, Src, SrcAlign, SrcIsVolatile);
+      Builder.CreateAlignedLoad(VecTy, Src, PartSrcAlign, SrcIsVolatile);
   StoreInst *Store =
-      Builder.CreateAlignedStore(Load, Dest, DstAlign, DstIsVolatile);
+      Builder.CreateAlignedStore(Load, Dest, PartDstAlign, DstIsVolatile);
   if (!CanOverlap) {
     MDNode *NewDomain = MDB.createAnonymousAliasScopeDomain("MemCopyDomain");
     StringRef Name = "MemCopyAliasScope";
@@ -737,9 +743,9 @@ void llvm::createMemCpyAsScalableLoop(Instruction *InsertBefore, Value *SrcAddr,
   CallInst *Mask =
       Builder.CreateCall(ActiveMaskFunc, {Zero, PendingLength_Epi});
   CallInst *MaskedLoad =
-      Builder.CreateMaskedLoad(VecTy, SrcEpi, SrcAlign, Mask);
+      Builder.CreateMaskedLoad(VecTy, SrcEpi, PartSrcAlign, Mask);
   CallInst *MaskedStore =
-      Builder.CreateMaskedStore(MaskedLoad, DestEpi, DstAlign, Mask);
+      Builder.CreateMaskedStore(MaskedLoad, DestEpi, PartDstAlign, Mask);
   if (!CanOverlap) {
     MDNode *NewDomain = MDB.createAnonymousAliasScopeDomain("MemCopyDomain");
     StringRef Name = "MemCopyAliasScope";
