@@ -520,8 +520,11 @@ void llvm::createMemCpyLoopUnknownSize(
   Function *ParentFunc = PreLoopBB->getParent();
   // Masked memory intrinsics cannot represent volatile or atomic accesses.
   // noimplicitfloat also prohibits introducing integer vector operations.
+  // Keep wider lengths on the generic path rather than narrowing them to the
+  // scalable loop's 64-bit index type.
   if (!AtomicElementSize && !SrcIsVolatile && !DstIsVolatile &&
       !ParentFunc->hasFnAttribute(Attribute::NoImplicitFloat) &&
+      CopyLen->getType()->getIntegerBitWidth() <= 64 &&
       TTI.supportsScalableVectors()) {
     createMemCpyAsScalableLoop(InsertBefore, SrcAddr, DstAddr, CopyLen,
                                SrcAlign, DstAlign, SrcIsVolatile, DstIsVolatile,
