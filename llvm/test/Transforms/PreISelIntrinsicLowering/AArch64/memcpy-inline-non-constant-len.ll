@@ -14,6 +14,8 @@ define void @memcpy_32(ptr %dst, ptr %src) nounwind {
   ret void
 }
 
+; Only the nonvolatile copy may use masked loads and stores. The volatile copy
+; must preserve volatile accesses even when its length is less than one vector.
 define void @memcpy_x(ptr %dst, ptr %src, i64 %x) nounwind {
 ; CHECK-LABEL: define void @memcpy_x(
 ; CHECK-SAME: ptr [[DST:%.*]], ptr [[SRC:%.*]], i64 [[X:%.*]]) #[[ATTR0]] {
@@ -47,40 +49,20 @@ define void @memcpy_x(ptr %dst, ptr %src, i64 %x) nounwind {
 ; CHECK-NEXT:    [[TMP17:%.*]] = call <vscale x 16 x i1> @llvm.get.active.lane.mask.nxv16i1.i64(i64 0, i64 [[TMP16]])
 ; CHECK-NEXT:    [[TMP20:%.*]] = call <vscale x 16 x i8> @llvm.masked.load.nxv16i8.p0(ptr align 1 [[TMP18]], <vscale x 16 x i1> [[TMP17]], <vscale x 16 x i8> poison)
 ; CHECK-NEXT:    call void @llvm.masked.store.nxv16i8.p0(<vscale x 16 x i8> [[TMP20]], ptr align 1 [[TMP15]], <vscale x 16 x i1> [[TMP17]])
-; CHECK-NEXT:    br label %[[MEM_RESUME:.*]]
-; CHECK:       [[MEM_RESUME]]:
 ; CHECK-NEXT:    br label %[[MEM_PH1:.*]]
 ; CHECK:       [[MEM_PH1]]:
-; CHECK-NEXT:    [[TMP19:%.*]] = call i64 @llvm.vscale.i64()
-; CHECK-NEXT:    [[TMP32:%.*]] = mul nuw i64 [[TMP19]], 16
-; CHECK-NEXT:    [[TMP21:%.*]] = sub i64 [[X]], [[TMP32]]
-; CHECK-NEXT:    [[TMP22:%.*]] = getelementptr i8, ptr [[DST]], i64 [[TMP21]]
-; CHECK-NEXT:    [[TMP23:%.*]] = icmp ugt i64 [[X]], [[TMP32]]
+; CHECK-NEXT:    [[TMP23:%.*]] = icmp ne i64 [[X]], 0
 ; CHECK-NEXT:    br i1 [[TMP23]], label %[[MEM_EXPLOOP2:.*]], label %[[MEM_EPILOG4:.*]]
 ; CHECK:       [[MEM_EXPLOOP2]]:
-; CHECK-NEXT:    [[TMP24:%.*]] = phi ptr [ [[DST]], %[[MEM_PH1]] ], [ [[TMP29:%.*]], %[[MEM_EXPLOOP2]] ]
-; CHECK-NEXT:    [[TMP25:%.*]] = phi ptr [ [[SRC]], %[[MEM_PH1]] ], [ [[TMP33:%.*]], %[[MEM_EXPLOOP2]] ]
-; CHECK-NEXT:    [[TMP27:%.*]] = load volatile <vscale x 16 x i8>, ptr [[TMP25]], align 1
-; CHECK-NEXT:    store volatile <vscale x 16 x i8> [[TMP27]], ptr [[TMP24]], align 1
-; CHECK-NEXT:    [[TMP33]] = getelementptr i8, ptr [[TMP25]], i64 [[TMP32]]
-; CHECK-NEXT:    [[TMP29]] = getelementptr i8, ptr [[TMP24]], i64 [[TMP32]]
-; CHECK-NEXT:    [[TMP31:%.*]] = icmp ult ptr [[TMP29]], [[TMP22]]
-; CHECK-NEXT:    br i1 [[TMP31]], label %[[MEM_EXPLOOP2]], label %[[MEM_LOOPEXIT3:.*]]
-; CHECK:       [[MEM_LOOPEXIT3]]:
-; CHECK-NEXT:    [[TMP38:%.*]] = add i64 [[TMP32]], -1
-; CHECK-NEXT:    [[TMP39:%.*]] = and i64 [[X]], [[TMP38]]
-; CHECK-NEXT:    [[TMP40:%.*]] = icmp eq i64 [[TMP39]], 0
-; CHECK-NEXT:    [[TMP42:%.*]] = select i1 [[TMP40]], i64 [[TMP32]], i64 [[TMP39]]
-; CHECK-NEXT:    br label %[[MEM_EPILOG4]]
+; CHECK-NEXT:    [[LOOP_INDEX:%.*]] = phi i64 [ 0, %[[MEM_PH1]] ], [ [[TMP25:%.*]], %[[MEM_EXPLOOP2]] ]
+; CHECK-NEXT:    [[TMP22:%.*]] = getelementptr inbounds i8, ptr [[SRC]], i64 [[LOOP_INDEX]]
+; CHECK-NEXT:    [[TMP27:%.*]] = load volatile i8, ptr [[TMP22]], align 1
+; CHECK-NEXT:    [[TMP24:%.*]] = getelementptr inbounds i8, ptr [[DST]], i64 [[LOOP_INDEX]]
+; CHECK-NEXT:    store volatile i8 [[TMP27]], ptr [[TMP24]], align 1
+; CHECK-NEXT:    [[TMP25]] = add i64 [[LOOP_INDEX]], 1
+; CHECK-NEXT:    [[TMP29:%.*]] = icmp ult i64 [[TMP25]], [[X]]
+; CHECK-NEXT:    br i1 [[TMP29]], label %[[MEM_EXPLOOP2]], label %[[MEM_EPILOG4]]
 ; CHECK:       [[MEM_EPILOG4]]:
-; CHECK-NEXT:    [[TMP36:%.*]] = phi ptr [ [[DST]], %[[MEM_PH1]] ], [ [[TMP29]], %[[MEM_LOOPEXIT3]] ]
-; CHECK-NEXT:    [[TMP37:%.*]] = phi ptr [ [[SRC]], %[[MEM_PH1]] ], [ [[TMP33]], %[[MEM_LOOPEXIT3]] ]
-; CHECK-NEXT:    [[TMP34:%.*]] = phi i64 [ [[X]], %[[MEM_PH1]] ], [ [[TMP42]], %[[MEM_LOOPEXIT3]] ]
-; CHECK-NEXT:    [[TMP35:%.*]] = call <vscale x 16 x i1> @llvm.get.active.lane.mask.nxv16i1.i64(i64 0, i64 [[TMP34]])
-; CHECK-NEXT:    [[TMP41:%.*]] = call <vscale x 16 x i8> @llvm.masked.load.nxv16i8.p0(ptr align 1 [[TMP37]], <vscale x 16 x i1> [[TMP35]], <vscale x 16 x i8> poison)
-; CHECK-NEXT:    call void @llvm.masked.store.nxv16i8.p0(<vscale x 16 x i8> [[TMP41]], ptr align 1 [[TMP36]], <vscale x 16 x i1> [[TMP35]])
-; CHECK-NEXT:    br label %[[MEM_RESUME5:.*]]
-; CHECK:       [[MEM_RESUME5]]:
 ; CHECK-NEXT:    ret void
 ;
   call void @llvm.memcpy.inline.p0.p0.i64(ptr %dst, ptr %src, i64 %x, i1 0)

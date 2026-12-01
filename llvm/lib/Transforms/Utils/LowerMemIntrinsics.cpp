@@ -516,7 +516,8 @@ void llvm::createMemCpyLoopUnknownSize(
     bool CanOverlap, const TargetTransformInfo &TTI,
     std::optional<uint32_t> AtomicElementSize,
     std::optional<uint64_t> AverageTripCount) {
-  if (TTI.supportsScalableVectors()) {
+  // Masked memory intrinsics cannot represent volatile accesses.
+  if (!SrcIsVolatile && !DstIsVolatile && TTI.supportsScalableVectors()) {
     createMemCpyAsScalableLoop(InsertBefore, SrcAddr, DstAddr, CopyLen,
                                SrcAlign, DstAlign, SrcIsVolatile, DstIsVolatile,
                                CanOverlap, TTI);
