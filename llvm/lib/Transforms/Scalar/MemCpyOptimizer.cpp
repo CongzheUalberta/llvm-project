@@ -22,6 +22,7 @@
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/CFG.h"
 #include "llvm/Analysis/CaptureTracking.h"
+#include "llvm/Analysis/DomTreeUpdater.h"
 #include "llvm/Analysis/GlobalsModRef.h"
 #include "llvm/Analysis/InstructionSimplify.h"
 #include "llvm/Analysis/Loads.h"
@@ -1954,10 +1955,11 @@ bool MemCpyOptPass::processMemCpy(MemCpyInst *M, BasicBlock::iterator &BBI,
     BasicBlock *BB = M->getParent();
     bool IsBBStart = M == &(*BB->begin());
     auto PrevIter = M->getPrevNode()->getIterator();
-    BasicBlock *OriginalCallBB = SplitBlock(M->getParent(), M, DT, nullptr,
-                                            MSSAU, "call.memcpy.original");
-    BasicBlock *FollowingBB = SplitBlock(OriginalCallBB, M->getNextNode(), DT,
-                                         nullptr, MSSAU, "call.memcpy.merge");
+    DomTreeUpdater DTU(DT, PDT, DomTreeUpdater::UpdateStrategy::Eager);
+    BasicBlock *OriginalCallBB = SplitBlock(M->getParent(), M, &DTU, nullptr,
+                                          MSSAU, "call.memcpy.original");
+    BasicBlock *FollowingBB = SplitBlock(OriginalCallBB, M->getNextNode(), &DTU,
+                                       nullptr, MSSAU, "call.memcpy.merge");
     BasicBlock *VersionedCallBB = BasicBlock::Create(
         Ctx, "call.memcpy.inline", M->getFunction(), FollowingBB);
     MemCpyInst *M_Inline = cast<MemCpyInst>(M->clone());
@@ -1973,6 +1975,14 @@ bool MemCpyOptPass::processMemCpy(MemCpyInst *M, BasicBlock::iterator &BBI,
     BB->getTerminator()->eraseFromParent();
     // BE is invalidated, reset it.
     BE = BB->end();
+
+    // Account for the new path before inserting its memory definition. In
+    // particular, OriginalCallBB no longer dominates FollowingBB.
+    SmallVector<DominatorTree::UpdateType, 2> Updates = {
+        {DominatorTree::Insert, BB, VersionedCallBB},
+        {DominatorTree::Insert, VersionedCallBB, FollowingBB}};
+    DTU.applyUpdates(Updates);
+    MSSAU->applyUpdates(Updates, *DT);
 
     // Create new MemoryAccess for the inlined memcpy.
     MemoryAccess *NewMemAcc = MSSAU->createMemoryAccessInBB(
@@ -2311,6 +2321,8 @@ PreservedAnalyses MemCpyOptPass::run(Function &F, FunctionAnalysisManager &AM) {
     return PreservedAnalyses::all();
 
   PreservedAnalyses PA;
+  PA.preserve<DominatorTreeAnalysis>();
+  PA.preserve<PostDominatorTreeAnalysis>();
   PA.preserve<MemorySSAAnalysis>();
   return PA;
 }
