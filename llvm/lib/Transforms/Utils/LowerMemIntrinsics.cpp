@@ -516,15 +516,18 @@ void llvm::createMemCpyLoopUnknownSize(
     bool CanOverlap, const TargetTransformInfo &TTI,
     std::optional<uint32_t> AtomicElementSize,
     std::optional<uint64_t> AverageTripCount) {
+  BasicBlock *PreLoopBB = InsertBefore->getParent();
+  Function *ParentFunc = PreLoopBB->getParent();
   // Masked memory intrinsics cannot represent volatile accesses.
-  if (!SrcIsVolatile && !DstIsVolatile && TTI.supportsScalableVectors()) {
+  // noimplicitfloat also prohibits introducing integer vector operations.
+  if (!SrcIsVolatile && !DstIsVolatile &&
+      !ParentFunc->hasFnAttribute(Attribute::NoImplicitFloat) &&
+      TTI.supportsScalableVectors()) {
     createMemCpyAsScalableLoop(InsertBefore, SrcAddr, DstAddr, CopyLen,
                                SrcAlign, DstAlign, SrcIsVolatile, DstIsVolatile,
                                CanOverlap, TTI);
     return;
   }
-  BasicBlock *PreLoopBB = InsertBefore->getParent();
-  Function *ParentFunc = PreLoopBB->getParent();
   const DataLayout &DL = ParentFunc->getDataLayout();
   LLVMContext &Ctx = PreLoopBB->getContext();
   MDBuilder MDB(Ctx);
