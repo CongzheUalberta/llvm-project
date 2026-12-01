@@ -9,14 +9,17 @@
 #include "llvm/Analysis/CGSCCPassManager.h"
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
+#include "llvm/Analysis/TargetTransformInfoImpl.h"
 #include "llvm/AsmParser/Parser.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PassManager.h"
+#include "llvm/IR/Verifier.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/SourceMgr.h"
@@ -266,4 +269,48 @@ TEST_F(MemTransferLowerTest, AtomicMemCpyUnKnownLength) {
 
   MPM.run(*M, MAM);
 }
+
+TEST_F(MemTransferLowerTest, AtomicMemCpyScalableTarget) {
+  struct ScalableTTI : TargetTransformInfoImplBase {
+    explicit ScalableTTI(const DataLayout &DL) : TargetTransformInfoImplBase(DL) {}
+    bool supportsScalableVectors() const override { return true; }
+  };
+
+  ParseAssembly(R"(
+    declare void @llvm.memcpy.element.unordered.atomic.p0.p0.i64(ptr, ptr, i64, i32)
+    define void @foo(ptr %dst, ptr %src, i64 %n) {
+      call void @llvm.memcpy.element.unordered.atomic.p0.p0.i64(
+          ptr align 4 %dst, ptr align 4 %src, i64 %n, i32 4)
+      ret void
+    }
+  )");
+
+  Function &F = *M->getFunction("foo");
+  auto *MemCpy = cast<AnyMemCpyInst>(&F.front().front());
+  TargetTransformInfo TTI(std::make_unique<ScalableTTI>(M->getDataLayout()));
+  expandAtomicMemCpyAsLoop(MemCpy, TTI, nullptr);
+  MemCpy->eraseFromParent();
+  EXPECT_FALSE(verifyFunction(F, &errs()));
+
+  // Scalable-vector support must not turn element-wise atomic copies into
+  // ordinary vector loads and stores.
+  unsigned NumLoads = 0;
+  unsigned NumStores = 0;
+  for (Instruction &I : instructions(F)) {
+    if (auto *Load = dyn_cast<LoadInst>(&I)) {
+      ++NumLoads;
+      EXPECT_EQ(Load->getOrdering(), AtomicOrdering::Unordered);
+      EXPECT_TRUE(Load->getType()->isIntegerTy(32));
+      EXPECT_EQ(Load->getAlign(), Align(4));
+    } else if (auto *Store = dyn_cast<StoreInst>(&I)) {
+      ++NumStores;
+      EXPECT_EQ(Store->getOrdering(), AtomicOrdering::Unordered);
+      EXPECT_TRUE(Store->getValueOperand()->getType()->isIntegerTy(32));
+      EXPECT_EQ(Store->getAlign(), Align(4));
+    }
+  }
+  EXPECT_GT(NumLoads, 0u);
+  EXPECT_GT(NumStores, 0u);
+}
+
 } // namespace

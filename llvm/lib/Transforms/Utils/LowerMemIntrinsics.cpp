@@ -518,9 +518,9 @@ void llvm::createMemCpyLoopUnknownSize(
     std::optional<uint64_t> AverageTripCount) {
   BasicBlock *PreLoopBB = InsertBefore->getParent();
   Function *ParentFunc = PreLoopBB->getParent();
-  // Masked memory intrinsics cannot represent volatile accesses.
+  // Masked memory intrinsics cannot represent volatile or atomic accesses.
   // noimplicitfloat also prohibits introducing integer vector operations.
-  if (!SrcIsVolatile && !DstIsVolatile &&
+  if (!AtomicElementSize && !SrcIsVolatile && !DstIsVolatile &&
       !ParentFunc->hasFnAttribute(Attribute::NoImplicitFloat) &&
       TTI.supportsScalableVectors()) {
     createMemCpyAsScalableLoop(InsertBefore, SrcAddr, DstAddr, CopyLen,
