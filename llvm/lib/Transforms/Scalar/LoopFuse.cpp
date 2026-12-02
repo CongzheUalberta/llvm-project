@@ -1284,13 +1284,18 @@ private:
     auto DepResult = DI.depends(&I0, &I1);
     if (!DepResult)
       return true;
-    // If two stores write the same SSA value, fusion is safe regardless of
-    // aliasing - writing the same value twice is idempotent.
+    // Stores of the same value commute if their alignment rules out partial
+    // overlap. Otherwise a shared byte can come from different parts of it.
     if (isa<StoreInst>(I0) && isa<StoreInst>(I1)) {
       auto *S0 = cast<StoreInst>(&I0);
       auto *S1 = cast<StoreInst>(&I1);
-      if (S0->getValueOperand() == S1->getValueOperand())
-        return true;
+      if (S0->getValueOperand() == S1->getValueOperand()) {
+        TypeSize Size = I0.getDataLayout().getTypeStoreSize(
+            S0->getValueOperand()->getType());
+        Align MinAlign = std::min(S0->getAlign(), S1->getAlign());
+        if (!Size.isScalable() && Size.getFixedValue() <= MinAlign.value())
+          return true;
+      }
     }
 #ifndef NDEBUG
     if (Opts.loop_fusion_verbose_debug) {
