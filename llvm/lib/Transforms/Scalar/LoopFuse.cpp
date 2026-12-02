@@ -1342,15 +1342,15 @@ private:
     }
 
     if (DepResult->isScalar(CurLoopLevel, true)) {
-      if (DepResult->isInput() || DepResult->isOutput()) {
-        LLVM_DEBUG(dbgs() << "Safe to fuse due to a loop-invariant "
-                          << (DepResult->isInput() ? "input" : "output")
-                          << " dependency\n");
+      if (DepResult->isInput()) {
+        LLVM_DEBUG(dbgs() << "Safe to fuse due to a loop-invariant input "
+                             "dependency\n");
         NumDA++;
         return true;
       }
-      // Same-iteration scalar flow/anti dependences between adjacent loops are
-      // preserved by placing FC0's body before FC1's body in the fused loop.
+      // A loop-invariant address alone does not make an output dependence
+      // safe: a conditional store in FC1 may no longer be the last writer.
+      // Same-iteration dependences are preserved by executing FC0 before FC1.
       // This enables fusing accumulation chains such as:
       //   for (i)
       //     A[i] = ...;
@@ -1362,8 +1362,8 @@ private:
         NumDA++;
         return true;
       }
-      LLVM_DEBUG(
-          dbgs() << "Not safe to fuse due to a scalar flow dependency\n");
+      LLVM_DEBUG(dbgs() << "Not safe to fuse due to a loop-carried scalar "
+                           "dependency\n");
       return false;
     }
 
