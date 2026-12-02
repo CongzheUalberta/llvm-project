@@ -69,8 +69,7 @@ using namespace llvm;
 static cl::opt<unsigned> InlineMemCpyThreshold(
     "inline-memcpy-threshold", cl::Hidden, cl::init(0),
     cl::desc("For memcpy with statically unknown size, inline it for sizes "
-             "smaller than threshold and fall back to original memcpy with "
-             "larger size. 0 means disabled."));
+             "at or below the threshold. 0 means disabled."));
 
 STATISTIC(NumMemCpyInstr, "Number of memcpy instructions deleted");
 STATISTIC(NumMemMoveInstr, "Number of memmove instructions deleted");
@@ -1929,13 +1928,24 @@ bool MemCpyOptPass::processMemCpy(MemCpyInst *M, BasicBlock::iterator &BBI,
   // Here memcpy is versioned into memcpy.inline which will be lowered into
   // SIMD load/store sequences later in PreISelIntrinsicLowering.
   if (InlineMemCpyThreshold != 0 && !Len &&
-      VersionedMemCpy.find(M) == VersionedMemCpy.end()) {
-    Type *ArgTys[3] = {M->getRawDest()->getType(), M->getRawSource()->getType(),
-                       M->getLength()->getType()};
+      M->getIntrinsicID() == Intrinsic::memcpy &&
+      !VersionedMemCpy.contains(M)) {
     Value *Size = M->getLength();
+    auto *SizeTy = cast<IntegerType>(Size->getType());
+    Type *ArgTys[] = {M->getRawDest()->getType(), M->getRawSource()->getType(),
+                      SizeTy};
+    Function *MemCpyInline = Intrinsic::getOrInsertDeclaration(
+        M->getModule(), Intrinsic::memcpy_inline, ArgTys);
+
+    // Lengths are unsigned. For example, every i7 length is <= 128, but
+    // constructing 128 as an i7 comparison operand would overflow.
+    if (APInt::getMaxValue(SizeTy->getBitWidth()).ule(InlineMemCpyThreshold)) {
+      M->setCalledFunction(MemCpyInline);
+      return true;
+    }
+
     IRBuilder<> Builder(M);
-    Value *Threshold =
-        ConstantInt::get(Size->getType(), InlineMemCpyThreshold, "threshold");
+    Value *Threshold = ConstantInt::get(SizeTy, InlineMemCpyThreshold);
     Value *Check = Builder.CreateICmpULE(Size, Threshold, "memcpy.size.cmp");
 
     // Version memcpy and modify the control flow as follows.
@@ -1963,8 +1973,6 @@ bool MemCpyOptPass::processMemCpy(MemCpyInst *M, BasicBlock::iterator &BBI,
     BasicBlock *VersionedCallBB = BasicBlock::Create(
         Ctx, "call.memcpy.inline", M->getFunction(), FollowingBB);
     MemCpyInst *M_Inline = cast<MemCpyInst>(M->clone());
-    Function *MemCpyInline = Intrinsic::getOrInsertDeclaration(
-        M->getModule(), Intrinsic::memcpy_inline, ArgTys);
     M_Inline->setCalledFunction(MemCpyInline);
     M_Inline->insertInto(VersionedCallBB, VersionedCallBB->begin());
     UncondBrInst::Create(FollowingBB, VersionedCallBB);
@@ -1990,10 +1998,8 @@ bool MemCpyOptPass::processMemCpy(MemCpyInst *M, BasicBlock::iterator &BBI,
     if (auto *MemDef = dyn_cast<MemoryDef>(NewMemAcc)) {
       MSSAU->insertDef(MemDef, true);
     }
-    // Add the processed memcpy to the set to avoid versioning the same
-    // instructions.
+    // Avoid versioning the original call again when revisiting its block.
     VersionedMemCpy.insert(M);
-    VersionedMemCpy.insert(M_Inline);
     return true;
   }
   return false;
